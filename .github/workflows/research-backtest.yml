@@ -1,7 +1,9 @@
-# Put this file in your repo at:  .github/workflows/research-backtest.yml
+# Put this file in your repo at:  .github/workflows/research-backtest.yml   (replaces the older version)
 # Run it from the Actions tab -> "research-backtest" -> "Run workflow".  MANUAL ONLY (no schedule):
 # it tests the strategy (data download, indicator screening, backtest); it is not a trading bot.
 #
+# exchange = auto  -> tries bybit, okx, gate, bitget in this order and uses the first one whose futures
+#                     data can really be downloaded from this runner (a 3-day probe download).
 # Defaults = the TRAIN window from the README. Read the result on the run page (Summary section at the bottom)
 # or download the "research-results" artifact. Every run is one "trial" - write down the run number.
 name: research-backtest
@@ -16,8 +18,8 @@ on:
         description: "Download candles from (YYYYMMDD)"
         default: "20211201"
       exchange:
-        description: "Exchange id in Freqtrade (futures-capable), e.g. binance"
-        default: "binance"
+        description: "auto, or one Freqtrade exchange id (bybit, okx, gate, bitget)"
+        default: "auto"
       side:
         description: "Which side to trade"
         type: choice
@@ -40,7 +42,7 @@ on:
 jobs:
   research:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       TIMERANGE: ${{ inputs.timerange }}
       DATA_FROM: ${{ inputs.data_from }}
@@ -56,7 +58,7 @@ jobs:
         run: |
           if ! echo "$TIMERANGE" | grep -Eq '^[0-9]{8}-([0-9]{8})?$'; then echo "timerange must look like 20220101-20240331"; exit 1; fi
           if ! echo "$DATA_FROM" | grep -Eq '^[0-9]{8}$'; then echo "data_from must look like 20211201"; exit 1; fi
-          if ! echo "$EXCHANGE" | grep -Eq '^[a-z0-9_]+$'; then echo "exchange must be a lowercase id like binance"; exit 1; fi
+          if ! echo "$EXCHANGE" | grep -Eq '^[a-z0-9_]+$'; then echo "exchange must be auto or a lowercase id like bybit"; exit 1; fi
           END="${TIMERANGE#*-}"
           if [ -z "$END" ] || [ "$END" -ge 20250701 ]; then
             if [ "$HOLDOUT_CONFIRM" != "true" ]; then
@@ -65,11 +67,6 @@ jobs:
             fi
           fi
           echo "inputs OK: window=$TIMERANGE exchange=$EXCHANGE side=$TVC_SIDE only='$TVC_ONLY' disable='$TVC_DISABLE'"
-
-      - name: Set exchange in the config
-        run: |
-          sed -i "s/\"name\": \"binance\"/\"name\": \"${EXCHANGE}\"/" user_data/config_futures_dryrun.json
-          grep -n '"name"' user_data/config_futures_dryrun.json
 
       - name: Pull the Freqtrade image and prepare folders
         run: |
@@ -80,12 +77,45 @@ jobs:
       - name: Does the strategy load?
         run: docker compose run --rm -T freqtrade list-strategies -c user_data/config_futures_dryrun.json
 
+      - name: Pick an exchange that works from this runner (probe = real 3-day futures download)
+        run: |
+          if [ "$EXCHANGE" = "auto" ]; then CANDIDATES="bybit okx gate bitget"; else CANDIDATES="$EXCHANGE"; fi
+          SINCE=$(date -u -d '3 days ago' +%Y%m%d)
+          CHOSEN=""
+          for ex in $CANDIDATES; do
+            echo "--- probing $ex"
+            jq --arg ex "$ex" '.exchange.name = $ex' user_data/config_futures_dryrun.json > user_data/probe_config.json
+            if timeout 240 docker compose run --rm -T freqtrade download-data -c user_data/probe_config.json \
+                 --pairs BTC/USDT:USDT --timerange "${SINCE}-" -t 1h --trading-mode futures > "probe_$ex.txt" 2>&1 \
+               && ls user_data/data/"$ex"/futures/BTC_USDT_USDT-1h-futures.* > /dev/null 2>&1; then
+              echo "$ex: OK"
+              CHOSEN="$ex"
+              break
+            fi
+            echo "$ex: FAILED - last lines:"
+            tail -n 4 "probe_$ex.txt"
+          done
+          if [ -z "$CHOSEN" ]; then
+            echo "None of [$CANDIDATES] works from this runner (details: probe_*.txt in the artifact)."
+            exit 1
+          fi
+          echo "CHOSEN_EXCHANGE=$CHOSEN" >> "$GITHUB_ENV"
+          if [ "$CHOSEN" = "binance" ]; then
+            jq --arg ex "$CHOSEN" '.exchange.name = $ex' user_data/config_futures_dryrun.json > cfg.tmp
+          else
+            # where an exchange has no funding-rate history, Freqtrade falls back to 0 for the missing periods
+            jq --arg ex "$CHOSEN" '.exchange.name = $ex | .futures_funding_rate = 0' user_data/config_futures_dryrun.json > cfg.tmp
+          fi
+          cat cfg.tmp > user_data/config_futures_dryrun.json
+          rm -f user_data/probe_config.json cfg.tmp
+          echo "using exchange: $CHOSEN"
+
       - name: Download futures candles (1h + 4h)
         run: |
           docker compose run --rm -T freqtrade download-data -c user_data/config_futures_dryrun.json \
             --timerange "${DATA_FROM}-" -t 1h 4h --trading-mode futures > dl.txt 2>&1 || { tail -n 80 dl.txt; exit 1; }
           tail -n 25 dl.txt
-          ls user_data/data/"${EXCHANGE}"/futures | head -n 20
+          ls user_data/data/"${CHOSEN_EXCHANGE}"/futures | head -n 30
 
       - name: Indicator screening (same window)
         run: |
@@ -94,7 +124,7 @@ jobs:
           ENDOPT=""
           if [ -n "$E" ]; then ENDOPT="--end $(date -d "$E" +%F)"; fi
           docker compose run --rm -T --entrypoint python freqtrade user_data/tools/indicator_ic.py \
-            --data "user_data/data/${EXCHANGE}/futures" --timeframe 1h --start "$START" $ENDOPT \
+            --data "user_data/data/${CHOSEN_EXCHANGE}/futures" --timeframe 1h --start "$START" $ENDOPT \
             --horizons 4 24 --cost-bps 10 --out user_data/ic_results.csv > ic.txt 2>&1 || { tail -n 60 ic.txt; exit 1; }
           tail -n 60 ic.txt
 
@@ -114,7 +144,8 @@ jobs:
         run: |
           {
             echo "## research-backtest  |  trial (run) #${{ github.run_number }}"
-            echo "window=${TIMERANGE}  exchange=${EXCHANGE}  side=${TVC_SIDE}  only='${TVC_ONLY}'  disable='${TVC_DISABLE}'"
+            echo "window=${TIMERANGE}  exchange=${CHOSEN_EXCHANGE:-$EXCHANGE}  side=${TVC_SIDE}  only='${TVC_ONLY}'  disable='${TVC_DISABLE}'"
+            echo "(funding: real history where the exchange provides it, 0 for missing periods)"
             for f in ic.txt bt.txt tc.txt; do
               if [ -f "$f" ]; then
                 echo "### $f"
@@ -134,6 +165,7 @@ jobs:
             bt.txt
             tc.txt
             dl.txt
+            probe_*.txt
             user_data/ic_results.csv
             user_data/backtest_results
           if-no-files-found: ignore

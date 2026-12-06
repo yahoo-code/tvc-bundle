@@ -26,7 +26,7 @@ jobs:
           01c7e6232eeffdb91494151dfcce136c0ce1e47a82080dadb10d71b0f0f0a848  docker-compose.yml
           ccbcf0987b035c9f67e7c2413c2f5ea1e45848664fd84a7397b62c3cda14dbcd  README_fa.md
           d99c952a57ea24f53c9dc5eb8f5822e392cc5af27be7ddf129ffcd3315c946ce  .github/workflows/check-exchange-access.yml
-          d6266da47e5dd7e47aaea44e6948d2b5c8c426538a2e9091ed29158269592f57  .github/workflows/research-backtest.yml
+          6b0eb219e2c01bd61c84eacbb3563b7907685328d37b23ae53c1b2f3782cc1bf  .github/workflows/research-backtest.yml
           '''
           bad = 0
           for line in expected.strip().splitlines():
