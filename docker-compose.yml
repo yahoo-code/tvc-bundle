@@ -1,0 +1,31 @@
+---
+# Based on the official Freqtrade docker-compose.yml, adapted for TVConfluence (futures dry-run).
+#
+#   docker compose up -d                 -> starts the DRY-RUN bot (config has "dry_run": true)
+#   docker compose logs -f               -> follow the log
+#   docker compose down                  -> stop it
+#   docker compose run --rm freqtrade backtesting ...   -> any other freqtrade command (command below is overridden)
+#
+# Ablation switches can be given from the shell, e.g.:  TVC_SIDE=long docker compose run --rm freqtrade backtesting ...
+services:
+  freqtrade:
+    image: freqtradeorg/freqtrade:stable
+    restart: unless-stopped
+    container_name: freqtrade_tvconfluence
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+    environment:
+      TVC_SIDE: "${TVC_SIDE:-both}"      # long | short | both
+      TVC_ONLY: "${TVC_ONLY:-}"          # e.g. supertrend,macd
+      TVC_DISABLE: "${TVC_DISABLE:-}"    # e.g. obv,cmf
+    # The REST API / WebUI is disabled in config_futures_dryrun.json. To use it, enable "api_server" there
+    # (with a username/password/jwt_secret_key) and uncomment:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    # Default command used by `docker compose up`
+    command: >
+      trade
+      --logfile /freqtrade/user_data/logs/freqtrade.log
+      --db-url sqlite:////freqtrade/user_data/tradesv3_tvconfluence_dryrun.sqlite
+      --config /freqtrade/user_data/config_futures_dryrun.json
+      --strategy TVConfluence

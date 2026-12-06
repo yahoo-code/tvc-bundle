@@ -1,0 +1,24 @@
+# Put this file in your repo at:  .github/workflows/check-exchange-access.yml
+# Run it from the Actions tab -> "check-exchange-access" -> "Run workflow".
+# It only prints HTTP status codes: 200 = reachable, 451/403 = blocked, 000 = no answer.
+name: check-exchange-access
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Country the runner appears to be in
+        run: curl -s -m 15 https://ipinfo.io/country || true
+
+      - name: Exchange futures API reachability
+        run: |
+          check () { printf '%-10s %s\n' "$1" "$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$2")"; }
+          check binance https://fapi.binance.com/fapi/v1/ping
+          check bybit   https://api.bybit.com/v5/market/time
+          check okx     https://www.okx.com/api/v5/public/time
+          check gate    https://api.gateio.ws/api/v4/futures/usdt/contracts/BTC_USDT
+          check bitget  https://api.bitget.com/api/v2/public/time
+          check kucoin  https://api-futures.kucoin.com/api/v1/timestamp
