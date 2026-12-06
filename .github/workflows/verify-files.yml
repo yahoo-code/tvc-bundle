@@ -1,8 +1,8 @@
-# Put this file in your repo at:  .github/workflows/verify-files.yml
+# Put this file in your repo at:  .github/workflows/verify-files.yml   (replaces the older version)
 # Run it from the Actions tab -> "verify-files" -> "Run workflow".
-# It checks (1) every file is in the right place and byte-identical to the version I sent,
-# (2) Python/JSON/YAML syntax, (3) stray or misplaced copies. A red X on step 1 can also just mean
-# you edited a file on purpose (e.g. changed exchange name in the config) - the log says which one.
+# It checks (1) every file is in the right place and has the same content as the version I sent
+# (ignores a missing final newline / Windows line endings), (2) Python/JSON/YAML syntax, (3) stray or misplaced files.
+# "CHANGED" on step 1 can also just mean you edited a file on purpose - the log says which one.
 name: verify-files
 
 on:
@@ -14,24 +14,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 1) Location + SHA-256 against the files I sent
+      - name: 1) Location + content check against the files I sent
         run: |
-          cat > expected.sha256 <<'EOF'
-          91cb29c9352ac7471a8391b44fb5f220d385d1987da1e2f7b4c0da0cf9bbdc2d  user_data/strategies/TVConfluence.py
-          84fb51b1184d3d849a562310ad9b6e11ddd148127e19d40fe8fb2f1b4dad1b83  user_data/config_futures_dryrun.json
-          6acf12b7cd85448f8fbf4dd2dc5199fba110583ebb8a27db2c3607f253e15bd7  user_data/tools/indicator_ic.py
-          6a1416f966c4d41e396f039ff9b126d34ce74022b2a9da55235a2d90e25ab007  user_data/tools/trade_concentration.py
-          b6a4e0fdcbcdccafd1ba2eb2d02ead4d3ab7543527706a04a28dfa67352356e2  docker-compose.yml
-          137166868ef39c5d85f051e20518d0b2b348f0d6e7d196529b4df8a4c4ac2a59  README_fa.md
-          83a92c52b2eda813c925406f95b889c9cfc63a50176a266b7720115ba2d2082d  .github/workflows/check-exchange-access.yml
-          EOF
-          sha256sum -c expected.sha256
+          python3 - <<'PY'
+          import hashlib, os, sys
+          expected = '''
+          da677cec15e4c7c45d3be0e25070206fc888d16be3203b80f22a8eb40edbf7b7  user_data/strategies/TVConfluence.py
+          bc384c249ec7689f32955af5f1171329e761f5756c6426fe7fc57106ce8216fd  user_data/config_futures_dryrun.json
+          74459a111b638ce4cbcac36a8dd8411374453e27fb0aa395f1434dcf669a7387  user_data/tools/indicator_ic.py
+          f595bc4b23abc267e8caba6c2360f1ac87eb174ed1266aec2d1855703a9df339  user_data/tools/trade_concentration.py
+          01c7e6232eeffdb91494151dfcce136c0ce1e47a82080dadb10d71b0f0f0a848  docker-compose.yml
+          ccbcf0987b035c9f67e7c2413c2f5ea1e45848664fd84a7397b62c3cda14dbcd  README_fa.md
+          d99c952a57ea24f53c9dc5eb8f5822e392cc5af27be7ddf129ffcd3315c946ce  .github/workflows/check-exchange-access.yml
+          d6266da47e5dd7e47aaea44e6948d2b5c8c426538a2e9091ed29158269592f57  .github/workflows/research-backtest.yml
+          '''
+          bad = 0
+          for line in expected.strip().splitlines():
+              digest, path = line.split(None, 1)
+              if not os.path.isfile(path):
+                  print("MISSING  " + path)
+                  bad = 1
+                  continue
+              data = open(path, "rb").read().replace(b"\r\n", b"\n").rstrip()
+              same = hashlib.sha256(data).hexdigest() == digest
+              print(("OK       " if same else "CHANGED  ") + path)
+              bad |= (not same)
+          sys.exit(bad)
+          PY
 
       - name: 2) Python / JSON / YAML syntax
         if: always()
         run: |
           python3 -m py_compile user_data/strategies/TVConfluence.py user_data/tools/indicator_ic.py user_data/tools/trade_concentration.py
-          python3 -c "import json; json.load(open('user_data/config_futures_dryrun.json')); print('config JSON OK')"
+          python3 -c "import json; c=json.load(open('user_data/config_futures_dryrun.json')); print('config JSON OK | api_server block present:', 'api_server' in c)"
           pip -q install pyyaml
           python3 -c "import yaml; yaml.safe_load(open('docker-compose.yml')); print('docker-compose.yml OK')"
 
