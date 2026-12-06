@@ -1,0 +1,44 @@
+# Put this file in your repo at:  .github/workflows/verify-files.yml
+# Run it from the Actions tab -> "verify-files" -> "Run workflow".
+# It checks (1) every file is in the right place and byte-identical to the version I sent,
+# (2) Python/JSON/YAML syntax, (3) stray or misplaced copies. A red X on step 1 can also just mean
+# you edited a file on purpose (e.g. changed exchange name in the config) - the log says which one.
+name: verify-files
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 1) Location + SHA-256 against the files I sent
+        run: |
+          cat > expected.sha256 <<'EOF'
+          91cb29c9352ac7471a8391b44fb5f220d385d1987da1e2f7b4c0da0cf9bbdc2d  user_data/strategies/TVConfluence.py
+          84fb51b1184d3d849a562310ad9b6e11ddd148127e19d40fe8fb2f1b4dad1b83  user_data/config_futures_dryrun.json
+          6acf12b7cd85448f8fbf4dd2dc5199fba110583ebb8a27db2c3607f253e15bd7  user_data/tools/indicator_ic.py
+          6a1416f966c4d41e396f039ff9b126d34ce74022b2a9da55235a2d90e25ab007  user_data/tools/trade_concentration.py
+          b6a4e0fdcbcdccafd1ba2eb2d02ead4d3ab7543527706a04a28dfa67352356e2  docker-compose.yml
+          137166868ef39c5d85f051e20518d0b2b348f0d6e7d196529b4df8a4c4ac2a59  README_fa.md
+          83a92c52b2eda813c925406f95b889c9cfc63a50176a266b7720115ba2d2082d  .github/workflows/check-exchange-access.yml
+          EOF
+          sha256sum -c expected.sha256
+
+      - name: 2) Python / JSON / YAML syntax
+        if: always()
+        run: |
+          python3 -m py_compile user_data/strategies/TVConfluence.py user_data/tools/indicator_ic.py user_data/tools/trade_concentration.py
+          python3 -c "import json; json.load(open('user_data/config_futures_dryrun.json')); print('config JSON OK')"
+          pip -q install pyyaml
+          python3 -c "import yaml; yaml.safe_load(open('docker-compose.yml')); print('docker-compose.yml OK')"
+
+      - name: 3) Stray or misplaced files
+        if: always()
+        run: |
+          for f in TVConfluence.py config_futures_dryrun.json indicator_ic.py trade_concentration.py .github/workflows/docker-compose.yml; do
+            if [ -e "$f" ]; then echo "DELETE THIS (wrong place): $f"; fi
+          done
+          echo "stray-file scan finished"
