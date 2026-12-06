@@ -1,0 +1,139 @@
+# Put this file in your repo at:  .github/workflows/research-backtest.yml
+# Run it from the Actions tab -> "research-backtest" -> "Run workflow".  MANUAL ONLY (no schedule):
+# it tests the strategy (data download, indicator screening, backtest); it is not a trading bot.
+#
+# Defaults = the TRAIN window from the README. Read the result on the run page (Summary section at the bottom)
+# or download the "research-results" artifact. Every run is one "trial" - write down the run number.
+name: research-backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      timerange:
+        description: "Window YYYYMMDD-YYYYMMDD (default = TRAIN). Hold-out starts 20250701"
+        default: "20220101-20240331"
+      data_from:
+        description: "Download candles from (YYYYMMDD)"
+        default: "20211201"
+      exchange:
+        description: "Exchange id in Freqtrade (futures-capable), e.g. binance"
+        default: "binance"
+      side:
+        description: "Which side to trade"
+        type: choice
+        default: "both"
+        options:
+          - both
+          - long
+          - short
+      only:
+        description: "Optional TVC_ONLY: comma list of voters (empty = all)"
+        default: ""
+      disable:
+        description: "Optional TVC_DISABLE: comma list of voters to drop"
+        default: ""
+      holdout_confirm:
+        description: "Tick ONLY for the one final hold-out run"
+        type: boolean
+        default: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TIMERANGE: ${{ inputs.timerange }}
+      DATA_FROM: ${{ inputs.data_from }}
+      EXCHANGE: ${{ inputs.exchange }}
+      TVC_SIDE: ${{ inputs.side }}
+      TVC_ONLY: ${{ inputs.only }}
+      TVC_DISABLE: ${{ inputs.disable }}
+      HOLDOUT_CONFIRM: ${{ inputs.holdout_confirm }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard - validate inputs and keep the hold-out untouched
+        run: |
+          if ! echo "$TIMERANGE" | grep -Eq '^[0-9]{8}-([0-9]{8})?$'; then echo "timerange must look like 20220101-20240331"; exit 1; fi
+          if ! echo "$DATA_FROM" | grep -Eq '^[0-9]{8}$'; then echo "data_from must look like 20211201"; exit 1; fi
+          if ! echo "$EXCHANGE" | grep -Eq '^[a-z0-9_]+$'; then echo "exchange must be a lowercase id like binance"; exit 1; fi
+          END="${TIMERANGE#*-}"
+          if [ -z "$END" ] || [ "$END" -ge 20250701 ]; then
+            if [ "$HOLDOUT_CONFIRM" != "true" ]; then
+              echo "This window reaches the hold-out period (20250701+). Tick holdout_confirm ONLY for the single final run."
+              exit 1
+            fi
+          fi
+          echo "inputs OK: window=$TIMERANGE exchange=$EXCHANGE side=$TVC_SIDE only='$TVC_ONLY' disable='$TVC_DISABLE'"
+
+      - name: Set exchange in the config
+        run: |
+          sed -i "s/\"name\": \"binance\"/\"name\": \"${EXCHANGE}\"/" user_data/config_futures_dryrun.json
+          grep -n '"name"' user_data/config_futures_dryrun.json
+
+      - name: Pull the Freqtrade image and prepare folders
+        run: |
+          docker compose pull
+          chmod -R a+rwX user_data
+          docker compose run --rm -T freqtrade create-userdir --userdir user_data
+
+      - name: Does the strategy load?
+        run: docker compose run --rm -T freqtrade list-strategies -c user_data/config_futures_dryrun.json
+
+      - name: Download futures candles (1h + 4h)
+        run: |
+          docker compose run --rm -T freqtrade download-data -c user_data/config_futures_dryrun.json \
+            --timerange "${DATA_FROM}-" -t 1h 4h --trading-mode futures > dl.txt 2>&1 || { tail -n 80 dl.txt; exit 1; }
+          tail -n 25 dl.txt
+          ls user_data/data/"${EXCHANGE}"/futures | head -n 20
+
+      - name: Indicator screening (same window)
+        run: |
+          START=$(date -d "${TIMERANGE%-*}" +%F)
+          E="${TIMERANGE#*-}"
+          ENDOPT=""
+          if [ -n "$E" ]; then ENDOPT="--end $(date -d "$E" +%F)"; fi
+          docker compose run --rm -T --entrypoint python freqtrade user_data/tools/indicator_ic.py \
+            --data "user_data/data/${EXCHANGE}/futures" --timeframe 1h --start "$START" $ENDOPT \
+            --horizons 4 24 --cost-bps 10 --out user_data/ic_results.csv > ic.txt 2>&1 || { tail -n 60 ic.txt; exit 1; }
+          tail -n 60 ic.txt
+
+      - name: Backtest
+        run: |
+          docker compose run --rm -T freqtrade backtesting -c user_data/config_futures_dryrun.json \
+            --strategy TVConfluence --timerange "$TIMERANGE" --enable-protections --breakdown month > bt.txt 2>&1 || { tail -n 80 bt.txt; exit 1; }
+          tail -n 90 bt.txt
+
+      - name: Trade concentration diagnostics
+        run: |
+          docker compose run --rm -T --entrypoint python freqtrade user_data/tools/trade_concentration.py user_data/backtest_results > tc.txt 2>&1 || true
+          cat tc.txt
+
+      - name: Phone-friendly summary
+        if: always()
+        run: |
+          {
+            echo "## research-backtest  |  trial (run) #${{ github.run_number }}"
+            echo "window=${TIMERANGE}  exchange=${EXCHANGE}  side=${TVC_SIDE}  only='${TVC_ONLY}'  disable='${TVC_DISABLE}'"
+            for f in ic.txt bt.txt tc.txt; do
+              if [ -f "$f" ]; then
+                echo "### $f"
+                echo '```'
+                tail -n 70 "$f"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: research-results
+          path: |
+            ic.txt
+            bt.txt
+            tc.txt
+            dl.txt
+            user_data/ic_results.csv
+            user_data/backtest_results
+          if-no-files-found: ignore
