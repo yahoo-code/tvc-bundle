@@ -66,9 +66,6 @@
         "token": "",
         "chat_id": ""
     },
-    "api_server": {
-        "enabled": false
-    },
     "force_entry_enable": false,
     "initial_state": "running",
     "internals": {
