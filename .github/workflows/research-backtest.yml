@@ -79,13 +79,17 @@ jobs:
 
       - name: Pick an exchange that works from this runner (probe = real 3-day futures download)
         run: |
+          # Freqtrade re-owns user_data to its own container user on every command, so the runner must not
+          # overwrite files there: every generated config gets a NEW unique name.
           if [ "$EXCHANGE" = "auto" ]; then CANDIDATES="bybit okx gate bitget"; else CANDIDATES="$EXCHANGE"; fi
           SINCE=$(date -u -d '3 days ago' +%Y%m%d)
           CHOSEN=""
           for ex in $CANDIDATES; do
             echo "--- probing $ex"
-            jq --arg ex "$ex" '.exchange.name = $ex' user_data/config_futures_dryrun.json > user_data/probe_config.json
-            if timeout 240 docker compose run --rm -T freqtrade download-data -c user_data/probe_config.json \
+            jq --arg ex "$ex" '.exchange.name = $ex' user_data/config_futures_dryrun.json > "cfg_probe_$ex.json"
+            cp "cfg_probe_$ex.json" "user_data/probe_config_$ex.json"
+            chmod a+r "user_data/probe_config_$ex.json"
+            if timeout 240 docker compose run --rm -T freqtrade download-data -c "user_data/probe_config_$ex.json" \
                  --pairs BTC/USDT:USDT --timerange "${SINCE}-" -t 1h --trading-mode futures > "probe_$ex.txt" 2>&1 \
                && ls user_data/data/"$ex"/futures/BTC_USDT_USDT-1h-futures.* > /dev/null 2>&1; then
               echo "$ex: OK"
@@ -93,7 +97,7 @@ jobs:
               break
             fi
             echo "$ex: FAILED - last lines:"
-            tail -n 4 "probe_$ex.txt"
+            tail -n 5 "probe_$ex.txt"
           done
           if [ -z "$CHOSEN" ]; then
             echo "None of [$CANDIDATES] works from this runner (details: probe_*.txt in the artifact)."
@@ -101,18 +105,20 @@ jobs:
           fi
           echo "CHOSEN_EXCHANGE=$CHOSEN" >> "$GITHUB_ENV"
           if [ "$CHOSEN" = "binance" ]; then
-            jq --arg ex "$CHOSEN" '.exchange.name = $ex' user_data/config_futures_dryrun.json > cfg.tmp
+            F='.exchange.name = $ex'
           else
             # where an exchange has no funding-rate history, Freqtrade falls back to 0 for the missing periods
-            jq --arg ex "$CHOSEN" '.exchange.name = $ex | .futures_funding_rate = 0' user_data/config_futures_dryrun.json > cfg.tmp
+            F='.exchange.name = $ex | .futures_funding_rate = 0'
           fi
-          cat cfg.tmp > user_data/config_futures_dryrun.json
-          rm -f user_data/probe_config.json cfg.tmp
-          echo "using exchange: $CHOSEN"
+          jq --arg ex "$CHOSEN" "$F" user_data/config_futures_dryrun.json > cfg_run.json
+          cp cfg_run.json user_data/config_run.json
+          chmod a+r user_data/config_run.json
+          rm -f user_data/probe_config_*.json
+          echo "using exchange: $CHOSEN  (config for the next steps: user_data/config_run.json)"
 
       - name: Download futures candles (1h + 4h)
         run: |
-          docker compose run --rm -T freqtrade download-data -c user_data/config_futures_dryrun.json \
+          docker compose run --rm -T freqtrade download-data -c user_data/config_run.json \
             --timerange "${DATA_FROM}-" -t 1h 4h --trading-mode futures > dl.txt 2>&1 || { tail -n 80 dl.txt; exit 1; }
           tail -n 25 dl.txt
           ls user_data/data/"${CHOSEN_EXCHANGE}"/futures | head -n 30
@@ -130,7 +136,7 @@ jobs:
 
       - name: Backtest
         run: |
-          docker compose run --rm -T freqtrade backtesting -c user_data/config_futures_dryrun.json \
+          docker compose run --rm -T freqtrade backtesting -c user_data/config_run.json \
             --strategy TVConfluence --timerange "$TIMERANGE" --enable-protections --breakdown month > bt.txt 2>&1 || { tail -n 80 bt.txt; exit 1; }
           tail -n 90 bt.txt
 
@@ -146,11 +152,11 @@ jobs:
             echo "## research-backtest  |  trial (run) #${{ github.run_number }}"
             echo "window=${TIMERANGE}  exchange=${CHOSEN_EXCHANGE:-$EXCHANGE}  side=${TVC_SIDE}  only='${TVC_ONLY}'  disable='${TVC_DISABLE}'"
             echo "(funding: real history where the exchange provides it, 0 for missing periods)"
-            for f in ic.txt bt.txt tc.txt; do
+            for f in probe_*.txt ic.txt bt.txt tc.txt; do
               if [ -f "$f" ]; then
                 echo "### $f"
                 echo '```'
-                tail -n 70 "$f"
+                tail -n 40 "$f"
                 echo '```'
               fi
             done
