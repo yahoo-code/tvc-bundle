@@ -119,7 +119,7 @@ jobs:
       - name: Download futures candles (1h + 4h)
         run: |
           docker compose run --rm -T freqtrade download-data -c user_data/config_run.json \
-            --timerange "${DATA_FROM}-" -t 1h 4h --trading-mode futures > dl.txt 2>&1 || { tail -n 80 dl.txt; exit 1; }
+            --timerange "${DATA_FROM}-" -t 1h 4h --trading-mode futures --erase > dl.txt 2>&1 || { tail -n 80 dl.txt; exit 1; }
           tail -n 25 dl.txt
           ls user_data/data/"${CHOSEN_EXCHANGE}"/futures | head -n 30
 
