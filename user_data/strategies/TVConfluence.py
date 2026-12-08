@@ -29,6 +29,7 @@ IDEA
 ENV SWITCHES (handy for ablation / baselines, no file edits needed)
         TVC_ONLY=supertrend,macd     use only these voters
         TVC_DISABLE=obv,cmf          drop these voters
+                                     (TVC_DISABLE=vwap reproduces the 18-voter version that was backtested first)
         TVC_SIDE=long|short|both     default both
 
 HONEST NOTE
@@ -340,6 +341,26 @@ def st_aroon(df: pd.DataFrame, n: int = 25) -> pd.Series:
     return _state(up > dn, up < dn, df.index)
 
 
+_EPOCH = pd.Timestamp("1970-01-01", tz="UTC")
+
+
+def st_vwap(df: pd.DataFrame, anchor: str = "D") -> pd.Series:
+    """Anchored VWAP: +1 = close above it, -1 = below. Default anchor "D" resets every UTC day (what
+    TradingView's session VWAP does on a 24/7 market); "W" resets every Monday 00:00 UTC.
+    Causal: only cumulative sums from the anchor bar up to the current bar. Without a 'date' column
+    (unit tests) it falls back to a rolling 24-bar VWAP."""
+    tp = (df["high"] + df["low"] + df["close"]) / 3.0
+    pv = tp * df["volume"]
+    if "date" in df.columns:
+        days = (pd.to_datetime(df["date"], utc=True) - _EPOCH) // pd.Timedelta(days=1)
+        key = days if anchor == "D" else (days + 3) // 7
+        vwap = pv.groupby(key).cumsum() / df["volume"].groupby(key).cumsum().replace(0.0, np.nan)
+    else:
+        vwap = (pv.rolling(24, min_periods=24).sum()
+                / df["volume"].rolling(24, min_periods=24).sum().replace(0.0, np.nan))
+    return _state(df["close"] > vwap, df["close"] < vwap, df.index)
+
+
 # ---------------------------- momentum voters ------------------------------ #
 def mo_macd(df: pd.DataFrame, fast: int = 12, slow: int = 26, sig: int = 9) -> pd.Series:
     macd = _ema(df["close"], fast) - _ema(df["close"], slow)
@@ -421,14 +442,14 @@ STATE_FUNCS = {
     "adx_di": st_adx, "vortex": st_vortex, "aroon": st_aroon,
     "macd": mo_macd, "squeeze": mo_squeeze, "wavetrend": mo_wavetrend,
     "rsi50": mo_rsi, "stochrsi": mo_stochrsi,
-    "cmf": mo_cmf, "obv": mo_obv,
+    "cmf": mo_cmf, "obv": mo_obv, "vwap": st_vwap,
 }
 CLUSTERS = {
     "atr_trail": ["supertrend", "utbot", "alphatrend", "rangefilter", "chandelier"],
     "ma_cloud": ["ema_regime", "ichimoku", "donchian"],
     "directional": ["adx_di", "vortex", "aroon"],
     "oscillator": ["macd", "squeeze", "wavetrend", "rsi50", "stochrsi"],
-    "volume": ["cmf", "obv"],
+    "volume": ["cmf", "obv", "vwap"],
 }
 TREND_CLUSTERS = ("atr_trail", "ma_cloud", "directional")
 MOM_CLUSTERS = ("oscillator", "volume")
