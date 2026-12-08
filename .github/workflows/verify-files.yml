@@ -19,12 +19,12 @@ jobs:
           python3 - <<'PY'
           import hashlib, os, sys
           expected = '''
-          da677cec15e4c7c45d3be0e25070206fc888d16be3203b80f22a8eb40edbf7b7  user_data/strategies/TVConfluence.py
+          73384ca5d05cc56beb7af5da199a196000a80c2e1b5670fe3a2a81716af18af2  user_data/strategies/TVConfluence.py
           bc384c249ec7689f32955af5f1171329e761f5756c6426fe7fc57106ce8216fd  user_data/config_futures_dryrun.json
           74459a111b638ce4cbcac36a8dd8411374453e27fb0aa395f1434dcf669a7387  user_data/tools/indicator_ic.py
           f595bc4b23abc267e8caba6c2360f1ac87eb174ed1266aec2d1855703a9df339  user_data/tools/trade_concentration.py
           01c7e6232eeffdb91494151dfcce136c0ce1e47a82080dadb10d71b0f0f0a848  docker-compose.yml
-          ccbcf0987b035c9f67e7c2413c2f5ea1e45848664fd84a7397b62c3cda14dbcd  README_fa.md
+          4308661d187b689c11cbda21be7fa5e1559f2efab479fe6383f91490e2fedcfd  README_fa.md
           d99c952a57ea24f53c9dc5eb8f5822e392cc5af27be7ddf129ffcd3315c946ce  .github/workflows/check-exchange-access.yml
           6a21ba0c94d5122766fc3c16e08abb06a36547f8f88798fff9127f229da0f7f7  .github/workflows/research-backtest.yml
           '''
